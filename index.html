@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Catering + Coxygen DApp</title>
+<style>
+/* Basic styling merged from both UIs */
+:root{--accent:#0066cc;--muted:#6b7280;--bg:#f6f8fb}
+body{margin:0;font-family:Inter,system-ui,Arial,sans-serif;background:var(--bg);color:#111}
+header{background:#fff;padding:12px 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e6e9ef}
+header h1{margin:0;font-size:1.05rem}
+nav{display:flex;gap:8px}
+nav button{background:transparent;border:1px solid #e6e9ef;padding:8px 10px;border-radius:8px;cursor:pointer}
+.container{max-width:1100px;margin:20px auto;padding:18px}
+.grid{display:grid;grid-template-columns:1fr 360px;gap:18px}
+.card{background:#fff;padding:16px;border-radius:12px;box-shadow:0 6px 18px rgba(15,23,42,0.04)}
+input,select,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid #e6e9ef;margin-top:8px}
+.muted{color:var(--muted);font-size:0.9rem}
+.small{font-size:0.9rem}
+.log{height:140px;overflow:auto;background:#0b1220;color:#dbeafe;padding:10px;border-radius:8px;font-family:monospace;font-size:12px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:8px;border-bottom:1px solid #f2f4f7;text-align:left}
+.btn{background:var(--accent);color:#fff;padding:8px 10px;border-radius:8px;border:0;cursor:pointer}
+.btn.ghost{background:transparent;color:var(--accent);border:1px solid #e6eefc}
+.pill{display:inline-block;padding:6px 8px;border-radius:999px;background:#f1f5f9}
+footer{text-align:center;color:var(--muted);margin-top:18px}
+/* simple responsive */
+@media(max-width:900px){ .grid{grid-template-columns:1fr} }
+/* Coxygen elements */
+.league-spartan-title{font-family:'League Spartan',sans-serif;font-weight:700;font-size:1.4rem}
+.league-spartan-regular{font-family:'League Spartan',sans-serif;font-weight:400}
+.league-spartan-input{width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;margin-top:4px}
+.send-button{background:#0066cc;color:#fff;padding:8px 12px;border-radius:8px;border:0;cursor:pointer;margin-top:8px}
+.reset-button{background:#ccc;color:#111;padding:8px 12px;border-radius:8px;border:0;cursor:pointer;margin-top:8px}
+.balance-card{background:#fff;padding:12px;margin-bottom:12px;border-radius:10px;box-shadow:0 3px 10px rgba(0,0,0,0.05)}
+</style>
+<script src="https://unpkg.com/sweetalert/dist/sweetalert.min.js"></script>
+<script type="module">
+
+// ====== Helios + Coxylib + Jimba Imports ======
+import {
+    bytesToHex,Cip30Wallet,WalletHelper,TxOutput,
+    Assets,bytesToText,hexToBytes,AssetClass,
+    Tx,Address, NetworkParams, Value,MintingPolicyHash,
+    Program,ByteArrayData,ConstrData,NetworkEmulator,PubKey,
+    textToBytes,Datum,ListData,IntData
+} from "./js/helios.js";
+
+import {
+    txPrerequisites,init,walletEssentials,txFunc,hlib,hexToTex,shortAddressFunc,
+    addressFunc, adaFunc, assetFunc,getAssets,sendADA,sendAssets,
+    showWalletData,mint,txDeadLine,baseAddressPKH,submitTx, getAssetsFromValue
+} from "./js/coxylib.js";
+
+import {opt,j} from "./js/jimba.js";
+opt._R=1; opt._O=1; opt._M=1; opt._T=1;
+
+// ======= DOM Helpers =======
+const domGetId = (id)=>document.getElementById(id);
+function log(msg){
+    const el = domGetId('log');
+    const now = new Date().toISOString();
+    el.textContent = `${now} — ${msg}\n` + el.textContent;
+}
+
+// ======= Wallet Connection =======
+let wallet = null;
+let walletData = null;
+let walletAddr = null;
+
+async function connectWallet(){
+    try{
+        wallet = await init(j);
+        walletData = await walletEssentials(wallet,Cip30Wallet,WalletHelper,Value,txPrerequisites.minAda,j);
+        log("Wallet initialized");
+        const displayLovelace = await adaFunc(walletData,j);
+        walletAddr = walletData.addr || walletData.paymentAddr || 'wallet-fallback';
+        const displayAda = (displayLovelace/1000000).toLocaleString();
+        domGetId('walletInfo').textContent = walletAddr.slice(0,16)+'...';
+        domGetId('adaBalance').innerHTML = "₳ "+displayAda;
+        log("Wallet ADA balance: "+displayAda);
+    }catch(e){ log("Wallet init failed: "+e.message); alert("Wallet connection failed"); }
+}
+
+// ======= Catering DApp Storage =======
+const DB = { events:[], suppliers:[], receipts:[] };
+function genId(prefix='EVT'){ return prefix+'-'+Date.now().toString(36).slice(-6); }
+
+// ======= Simple Router =======
+const routes = {
+  client: domGetId('view-client'),
+  caterer: domGetId('view-caterer'),
+  supplier: domGetId('view-supplier'),
+  oracle: domGetId('view-oracle'),
+  coxygen: domGetId('view-coxygen')
+};
+function showRoute(name){
+    Object.values(routes).forEach(el=>el.style.display='none');
+    if(routes[name]) routes[name].style.display='block';
+    else routes.client.style.display='block';
+    window.location.hash = '#'+name;
+}
+document.querySelectorAll('nav button').forEach(b=>{
+    b.addEventListener('click',()=>showRoute(b.dataset.route));
+});
+showRoute((window.location.hash||'#client').slice(1));
+
+// ======= Notification helper =======
+async function notifyAll(title,body){
+    if('Notification' in window){
+        if(Notification.permission==='granted') new Notification(title,{body});
+        else if(Notification.permission!=='denied'){
+            const p = await Notification.requestPermission();
+            if(p==='granted') new Notification(title,{body});
+        }
+    }
+    log(`${title}: ${body}`);
+}
+
+// ======= Client Actions =======
+domGetId('c_calc').addEventListener('click', ()=>{
+    const price = parseFloat(domGetId('c_price').value||0);
+    const head = parseInt(domGetId('c_headcount').value||0);
+    const deposit = price*head;
+    domGetId('c_deposit').value = deposit.toFixed(2);
+    log(`Calculated deposit: ${deposit} ADA`);
+});
+
+domGetId('c_lock').addEventListener('click', async ()=>{
+    const name = domGetId('c_eventName').value||'Unnamed';
+    const date = domGetId('c_eventDate').value;
+    const price = parseFloat(domGetId('c_price').value||0);
+    const head = parseInt(domGetId('c_headcount').value||0);
+    const deposit = parseFloat(domGetId('c_deposit').value||0);
+    const refundRules = (()=>{try{return JSON.parse(domGetId('c_refundRules').value)}catch(e){return {}}})();
+    const client = walletAddr||'client-fallback';
+    const evt = {id:genId(), eventName:name, date, pricePerHead:price, expectedHeadcount:head, deposit, client, caterer:null, refundRules, status:'DEPOSIT_LOCKED', txs:[]};
+    DB.events.push(evt);
+    // Simulate lock tx
+    const tx = 'tx_lock_'+Date.now().toString(36);
+    evt.txs.push({type:'lock',txHash:tx});
+    log(`Deposit locked (simulated) tx: ${tx} for event ${evt.id}`);
+    notifyAll('Deposit Locked',`Event ${evt.eventName} deposit locked`);
+    renderClientBookings();
+    renderCatererEvents();
+});
+
+// ======= Render functions =======
+function renderClientBookings(){
+    const el = domGetId('c_bookings');
+    if(DB.events.length===0){ el.innerHTML='<div class="muted">No bookings yet</div>'; return; }
+    el.innerHTML = DB.events.slice().reverse().map(evt=>`
+        <div style="padding:8px;border:1px solid #f2f4f7;margin-bottom:8px;border-radius:8px">
+        <strong>${evt.eventName}</strong> <span class="pill">${evt.status}</span><br/>
+        Date: ${evt.date} — Headcount: ${evt.expectedHeadcount} — Deposit: ${evt.deposit} ADA
+        </div>`).join('');
+}
+
+// ======= Caterer =======
+function renderCatererEvents(){
+    const el = domGetId('cat_events');
+    if(DB.events.length===0){ el.innerHTML='<div class="muted">No events yet</div>'; return; }
+    el.innerHTML = DB.events.map(evt=>`
+        <div style="padding:10px;border:1px solid #f6f8fb;margin-bottom:8px;border-radius:8px">
+        <strong>${evt.eventName}</strong> <span class="muted small">${evt.id}</span><br/>
+        Expected: ${evt.expectedHeadcount} — Deposit: ${evt.deposit} ADA
+        </div>`).join('');
+}
+
+// ======= Supplier Actions =======
+domGetId('s_register').addEventListener('click',()=>{
+    const name = domGetId('s_name').value||'Supplier';
+    const wallet = domGetId('s_wallet').value||'wallet';
+    const caterer = domGetId('s_caterer').value||null;
+    const pct = parseInt(domGetId('s_pct').value||0);
+    DB.suppliers.push({id:genId('SUP'), name, wallet, caterer, pct, payments:[]});
+    log(`Supplier ${name} registered under ${caterer||'none'}`);
+});
+
+// ======= Coxygen ADA Send Form =======
+domGetId('sendAdaForm')?.addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    const recipient = domGetId('recipient').value;
+    const amount = parseFloat(domGetId('amount').value||0);
+    if(!wallet){ alert("Connect wallet first"); return; }
+    await sendADA(recipient, amount);
+    log(`Sent ${amount} ADA to ${recipient}`);
+});
+
+// ======= Wallet Connect Button =======
+domGetId('connectWallet').addEventListener('click', connectWallet);
+
+// ======= Initial Render =======
+renderClientBookings();
+renderCatererEvents();
+log("UI ready. Demo mode in-memory only.");
+
+</script>
+</head>
+<body>
+
+<header>
+  <h1>Catering + Coxygen DApp</h1>
+  <div style="display:flex;gap:10px;align-items:center">
+    <nav>
+      <button data-route="client">Client Portal</button>
+      <button data-route="caterer">Caterer Dashboard</button>
+      <button data-route="supplier">Supplier Dashboard</button>
+      <button data-route="oracle">Oracle / RSVPs</button>
+      <button data-route="coxygen">Coxygen ADA</button>
+    </nav>
+    <div style="display:flex;align-items:center;gap:8px;margin-left:12px">
+      <button id="connectWallet" class="btn">Connect Wallet</button>
+      <div id="walletInfo" class="muted small">Not connected</div>
+    </div>
+  </div>
+</header>
+
+<main class="container grid">
+
+  <!-- Client -->
+  <section id="view-client" class="card" style="display:none">
+    <h2>Client Portal</h2>
+    <label>Event Name</label><input id="c_eventName"/>
+    <label>Event Date</label><input type="date" id="c_eventDate"/>
+    <label>Price per head (ADA)</label><input type="number" id="c_price" value="50"/>
+    <label>Headcount</label><input type="number" id="c_headcount" value="100"/>
+    <label>Deposit</label><input readonly id="c_deposit"/>
+    <label>Refund rules (JSON)</label><textarea id="c_refundRules">{">=7":90,"3-6":50,"<3":0}</textarea>
+    <div style="margin-top:8px">
+      <button id="c_calc" class="btn">Calculate</button>
+      <button id="c_lock" class="btn">Lock Deposit</button>
+    </div>
+    <div id="c_bookings" class="muted" style="margin-top:10px">Loading...</div>
+  </section>
+
+  <!-- Caterer -->
+  <section id="view-caterer" class="card" style="display:none">
+    <h2>Caterer Dashboard</h2>
+    <div id="cat_events">Loading...</div>
+  </section>
+
+  <!-- Supplier -->
+  <section id="view-supplier" class="card" style="display:none">
+    <h2>Supplier Dashboard</h2>
+    <label>Name</label><input id="s_name"/>
+    <label>Wallet</label><input id="s_wallet"/>
+    <label>Caterer</label><input id="s_caterer"/>
+    <label>% Allocation</label><input type="number" id="s_pct" value="10"/>
+    <button id="s_register" class="btn" style="margin-top:6px">Register</button>
+  </section>
+
+  <!-- Oracle -->
+  <section id="view-oracle" class="card" style="display:none">
+    <h2>Headcount Oracle</h2>
+    <div class="muted">Oracle integration placeholder</div>
+  </section>
+
+  <!-- Coxygen ADA -->
+  <section id="view-coxygen" class="card" style="display:none">
+    <h2>Coxygen ADA Wallet</h2>
+    <div class="balance-card">Balance: <span id="adaBalance">—</span></div>
+    <form id="sendAdaForm">
+      <label>Ada Amount:</label><input type="number" id="amount"/>
+      <label>Recipient:</label><input type="text" id="recipient"/>
+      <button type="submit" class="send-button">Send ADA</button>
+    </form>
+  </section>
+
+  <!-- Right Logs -->
+  <aside class="card">
+    <h3>Activity & Logs</h3>
+    <div id="log" class="log">App ready</div>
+  </aside>
+
+</main>
+
+<footer class="muted">Catering + Coxygen Prototype &copy; 2024</footer>
+
+</body>
+</html>
