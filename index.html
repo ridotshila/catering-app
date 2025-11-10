@@ -25,14 +25,13 @@ th,td{padding:8px;border-bottom:1px solid #f2f4f7;text-align:left}
 .btn.ghost{background:transparent;color:var(--accent);border:1px solid #e6eefc}
 .pill{display:inline-block;padding:6px 8px;border-radius:999px;background:#f1f5f9}
 footer{text-align:center;color:var(--muted);margin-top:18px}
-/* simple responsive */
 @media(max-width:900px){ .grid{grid-template-columns:1fr} }
 /* Coxygen elements */
 .league-spartan-title{font-family:'League Spartan',sans-serif;font-weight:700;font-size:1.4rem}
 .league-spartan-regular{font-family:'League Spartan',sans-serif;font-weight:400}
 .league-spartan-input{width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;margin-top:4px}
 .send-button{background:#0066cc;color:#fff;padding:8px 12px;border-radius:8px;border:0;cursor:pointer;margin-top:8px}
-.reset-button{background:#ccc;color:#111;padding:8px 12px;border-radius:8px;border:0;cursor:pointer;margin-top:8px}
+.reset-button{background:#ccc;color:#111;padding:8px 12px;border-radius:8px;border:0;margin-top:8px}
 .balance-card{background:#fff;padding:12px;margin-bottom:12px;border-radius:10px;box-shadow:0 3px 10px rgba(0,0,0,0.05)}
 </style>
 <script src="https://unpkg.com/sweetalert/dist/sweetalert.min.js"></script>
@@ -137,16 +136,52 @@ domGetId('c_lock').addEventListener('click', async ()=>{
     const client = walletAddr||'client-fallback';
     const evt = {id:genId(), eventName:name, date, pricePerHead:price, expectedHeadcount:head, deposit, client, caterer:null, refundRules, status:'DEPOSIT_LOCKED', txs:[]};
     DB.events.push(evt);
-    // Simulate lock tx
-    const tx = 'tx_lock_'+Date.now().toString(36);
-    evt.txs.push({type:'lock',txHash:tx});
-    log(`Deposit locked (simulated) tx: ${tx} for event ${evt.id}`);
+
+    // Simulate lock tx OR integrate real ADA sending
+    if(wallet){
+        try{
+            const txHash = await sendADA(baseAddressPKH(walletAddr), deposit); // pseudo code
+            evt.txs.push({type:'lock',txHash});
+            log(`Deposit locked on-chain: ${txHash}`);
+        }catch(e){ log(`On-chain lock failed: ${e.message}`); }
+    } else {
+        const tx = 'tx_lock_'+Date.now().toString(36);
+        evt.txs.push({type:'lock',txHash:tx});
+        log(`Deposit locked (simulated) tx: ${tx} for event ${evt.id}`);
+    }
+
     notifyAll('Deposit Locked',`Event ${evt.eventName} deposit locked`);
     renderClientBookings();
     renderCatererEvents();
 });
 
-// ======= Render functions =======
+// ======= Caterer Actions =======
+function approveEvent(eventId){
+    const evt = DB.events.find(e=>e.id===eventId);
+    if(!evt) return;
+    evt.status='APPROVED';
+    log(`Event ${evt.eventName} approved by caterer`);
+    renderCatererEvents();
+    renderClientBookings();
+}
+
+// ======= Refund Actions =======
+function requestRefund(eventId){
+    const evt = DB.events.find(e=>e.id===eventId);
+    if(!evt) return;
+    // simplified refund calc
+    const daysBefore = Math.floor((new Date(evt.date) - new Date())/(1000*60*60*24));
+    let pct=0;
+    if(daysBefore>=7) pct=90;
+    else if(daysBefore>=3) pct=50;
+    evt.refundStatus = pct;
+    evt.status='REFUND_REQUESTED';
+    log(`Refund requested for ${evt.eventName}: ${pct}% eligible`);
+    renderCatererEvents();
+    renderClientBookings();
+}
+
+// ======= Render Functions =======
 function renderClientBookings(){
     const el = domGetId('c_bookings');
     if(DB.events.length===0){ el.innerHTML='<div class="muted">No bookings yet</div>'; return; }
@@ -154,18 +189,30 @@ function renderClientBookings(){
         <div style="padding:8px;border:1px solid #f2f4f7;margin-bottom:8px;border-radius:8px">
         <strong>${evt.eventName}</strong> <span class="pill">${evt.status}</span><br/>
         Date: ${evt.date} — Headcount: ${evt.expectedHeadcount} — Deposit: ${evt.deposit} ADA
+        ${evt.status==='DEPOSIT_LOCKED' ? `<button class="btn refund-btn" data-id="${evt.id}">Request Refund</button>` : ''}
         </div>`).join('');
+
+    el.querySelectorAll('.refund-btn').forEach(btn=>{
+        btn.addEventListener('click', ()=>requestRefund(btn.dataset.id));
+    });
 }
 
-// ======= Caterer =======
 function renderCatererEvents(){
     const el = domGetId('cat_events');
     if(DB.events.length===0){ el.innerHTML='<div class="muted">No events yet</div>'; return; }
-    el.innerHTML = DB.events.map(evt=>`
+    el.innerHTML = DB.events.map(evt=>{
+        const canApprove = evt.status==='DEPOSIT_LOCKED';
+        return `
         <div style="padding:10px;border:1px solid #f6f8fb;margin-bottom:8px;border-radius:8px">
-        <strong>${evt.eventName}</strong> <span class="muted small">${evt.id}</span><br/>
-        Expected: ${evt.expectedHeadcount} — Deposit: ${evt.deposit} ADA
-        </div>`).join('');
+            <strong>${evt.eventName}</strong> <span class="muted small">${evt.id}</span><br/>
+            Expected: ${evt.expectedHeadcount} — Deposit: ${evt.deposit} ADA<br/>
+            ${canApprove ? `<button class="btn approve-btn" data-id="${evt.id}">Approve Event</button>` : ''}
+        </div>`;
+    }).join('');
+
+    el.querySelectorAll('.approve-btn').forEach(btn=>{
+        btn.addEventListener('click', ()=>approveEvent(btn.dataset.id));
+    });
 }
 
 // ======= Supplier Actions =======
